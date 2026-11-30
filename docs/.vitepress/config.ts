@@ -75,6 +75,11 @@ export default defineConfig({
   },
 
   head: [
+    // The .ico is the portal's own 16x16 one, so a tab here matches a tab there;
+    // logo.png covers every modern slot, including the iOS home screen.
+    ['link', { rel: 'icon', href: '/favicon.ico', sizes: '32x32' }],
+    ['link', { rel: 'icon', type: 'image/png', href: '/logo.png' }],
+    ['link', { rel: 'apple-touch-icon', href: '/logo.png' }],
     ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],
     ['link', { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossorigin: '' }],
     [
@@ -88,6 +93,10 @@ export default defineConfig({
 
   themeConfig: {
     siteTitle: 'Teeinblue API',
+
+    // The mark sits beside the site title. The white variant is for dark mode,
+    // where the navy of the light one disappears into the background.
+    logo: { light: '/logo.png', dark: '/logo-dark.png', alt: 'Teeinblue' },
 
     search: {
       provider: 'local',
