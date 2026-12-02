@@ -89,6 +89,11 @@ tags:
       print area sharing the same `name`/`key`, since `printarea_id` (unlike the name) is
       always unique.
 
+      An empty `printarea_ids` means no restriction is configured for that variant -- it
+      prints on every print area the product defines, not on none. Restricting a variant
+      to specific print areas is an opt-in merchant setting, so most products will return
+      an empty array for every variant.
+
   - name: Asset Libraries
     description: |
       Upload and look up the reusable images in your Teeinblue libraries -- the same
@@ -4240,9 +4245,12 @@ components:
           items:
             type: integer
           description: |
-            IDs of the print areas (see `printareas` on this product) this variant prints on.
-            Match these against an order item's `print_areas[].printarea_id` to tell which
-            design file belongs to which print area for this variant.
+            IDs of the print areas (see `printareas` on this product) this variant is
+            restricted to. Empty means no restriction is configured -- the variant prints
+            on every print area the product defines, which is the common case, since
+            restricting a variant to specific print areas is opt-in. Match non-empty ids
+            against an order item's `print_areas[].printarea_id` to tell which design file
+            belongs to which print area for this variant.
           example: [101]
 
     # -------------------------------------------------------------------------
