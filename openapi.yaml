@@ -583,13 +583,76 @@ paths:
         The target order item must currently be in the **Ready** status (`status: 2` on the order
         item), or the request is rejected with `422`.
 
-        Provide exactly one of `file` (multipart upload) or `url` (JSON body, a publicly reachable
-        URL Teeinblue fetches server-side).
+        Provide exactly one of:
 
-        Whether the returned `url` stays the same on every replace (true overwrite) or changes on
-        every call depends on whether this print area is a plain custom upload or an
-        artwork/template-based design — check the `updated_at` field (or diff the `url`) rather
-        than assuming either behavior.
+        | Input | Send it as | Use it for |
+        |---|---|---|
+        | `file` | `multipart/form-data` | An image, PDF or PostScript (EPS, AI) print file up to about 6 MB |
+        | `upload_id` | JSON body | A PNG, JPEG, GIF or WebP print file of any size up to 64 MB |
+        | `url` | JSON body | A publicly reachable URL Teeinblue fetches server-side |
+
+        Sending two of them at once returns `422`.
+
+        **The replace runs in the background.** The request checks the input, marks the print
+        area as processing and answers `202 Accepted` at once, with `is_processing: true` and the
+        **current** (old) `url`. Converting a large print file to the print area's format can take
+        more than a minute, so the new file is not in this response.
+
+        To get the result, poll **Get order** (`GET /orders/{orderId}`) every few seconds and find
+        this print area in `line_items[].print_areas[]` by its `id`, until `is_processing` is
+        `false`. Then:
+
+        - `error_message` is `null`: the replace worked; `url`, `thumbnail`, `width` and `height`
+          describe the new file.
+        - `error_message` is set: the replace failed and the old file is kept. The message is
+          `The design could not be processed. Make sure the file or url is a readable image.`
+          A failed replace is not retried; fix the file and call again. A failed print area also
+          shows on the portal's Failed Designs list until a replace succeeds.
+
+        Each accepted call clears the print area's previous `error_message`.
+
+        **One replace at a time.** While the print area is processing (a replace or an order
+        render started under an hour ago), another call returns `409` and changes nothing; an
+        `upload_id` sent with it is not used up and can be sent again. Wait until
+        `is_processing` is `false`. A print area that has been processing for over an hour is
+        treated as stuck and accepted.
+
+        **Print files over about 6 MB.** Requests with a body over about 6 MB are rejected with
+        `413` before they reach Teeinblue, so send a large file as a pre-signed upload instead of
+        multipart (see "Asset Libraries" for the full upload flow):
+
+        1. `POST /uploads` with the file's `filename` and `filesize` (needs **assets:write**).
+        2. `PUT` the bytes to the returned `upload_url` with its `upload_headers`.
+        3. Call this endpoint with `{"upload_id": "..."}`.
+
+        The uploaded file must be a PNG, JPEG, GIF or WebP, judged from its content. Any other
+        file, including an SVG, returns `422` and the upload is removed: send PDF, EPS and AI print
+        files as multipart `file` or as a `url`.
+
+        ```bash
+        # 1. Create the upload
+        curl -X POST https://api.teeinblue.com/openapi/v1/uploads \
+          -H "Authorization: Bearer $TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{"filename": "printfile.png", "filesize": 9013245}'
+
+        # 2. PUT the bytes, with the headers from upload_headers
+        curl -X PUT "$UPLOAD_URL" -H "Content-Type: image/png" --data-binary @printfile.png
+
+        # 3. Replace the design (202, is_processing: true)
+        curl -X POST https://api.teeinblue.com/openapi/v1/order-item-artworks/567/design \
+          -H "Authorization: Bearer $TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{"upload_id": "9b1c6f3e-2a4d-4e8b-9f0a-1c2d3e4f5a6b"}'
+
+        # 4. Poll the order until print area 567 has is_processing: false
+        curl https://api.teeinblue.com/openapi/v1/orders/12345 \
+          -H "Authorization: Bearer $TOKEN"
+        ```
+
+        Whether the new `url` is the same as the old one (true overwrite) or a new one depends on
+        whether this print area is a plain custom upload or an artwork/template-based design, so
+        read `error_message` to tell success from failure, not a change in `url`.
       operationId: replaceOrderItemDesign
       security:
         - bearerAuth: []
@@ -623,10 +686,20 @@ paths:
                   format: uri
                   description: Publicly reachable URL of the replacement design file.
                   example: "https://your-qc-system.example.com/corrected-printfile.png"
-              required: [url]
+                upload_id:
+                  type: string
+                  format: uuid
+                  description: |
+                    The `upload_id` from `POST /uploads`, after its bytes have been `PUT` to
+                    `upload_url`. A PNG, JPEG, GIF or WebP up to 64 MB. Each `upload_id` can be
+                    used once.
+                  example: "9b1c6f3e-2a4d-4e8b-9f0a-1c2d3e4f5a6b"
+              description: Send exactly one of `url` and `upload_id`.
       responses:
-        '200':
-          description: Design replaced
+        '202':
+          description: |
+            Replace accepted and running in the background. The print area has
+            `is_processing: true` and still its old `url`; poll **Get order** for the result.
           content:
             application/json:
               schema:
@@ -644,8 +717,27 @@ paths:
               examples:
                 notFound:
                   value: { message: "No query results for model [App\\Models\\OrderItemArtwork]." }
+        '409':
+          description: |
+            The print area is still processing (a replace or an order render started under an
+            hour ago). Nothing changed; wait until `is_processing` is `false` and call again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                stillProcessing:
+                  value: { message: "The design is still processing. Try again when is_processing is false." }
+        '413':
+          description: |
+            The request body is larger than about 6 MB. Send the file as an `upload_id` instead
+            of a multipart `file`.
         '422':
-          description: The order item isn't in the Ready status, or neither `file` nor `url` was provided
+          description: |
+            The order item isn't in the Ready status; none or more than one of `file`, `url` and
+            `upload_id` was given; the `url` is not a public http(s) URL; or the `upload_id` is
+            unknown, expired, not uploaded yet, already used, a different size than declared, or
+            not a PNG, JPEG, GIF or WebP image.
           content:
             application/json:
               schema:
@@ -653,6 +745,11 @@ paths:
               examples:
                 notReady:
                   value: { message: "The order item must be in the Ready status to replace its design." }
+                uploadNotFound:
+                  value:
+                    message: "The upload was not found or has expired. Create a new one with POST /uploads."
+                    errors:
+                      upload_id: ["The upload was not found or has expired. Create a new one with POST /uploads."]
 
   /stores/{platformDomain}/orders:
     get:
@@ -1218,12 +1315,13 @@ paths:
       description: |
         Step 1 of uploading an image (see "Asset Libraries"). Returns an `upload_url` to
         `PUT` the image bytes to, and an `upload_id` to pass to `POST /layer-images`,
-        `POST /cliparts` or `POST /library-images` once the bytes are uploaded.
+        `POST /cliparts`, `POST /library-images` or `POST /order-item-artworks/{id}/design`
+        once the bytes are uploaded.
 
         Accepted extensions: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg`. An `.svg` upload
         is for `POST /library-images` only: layer images and cliparts take their SVGs as
-        multipart, as the portal sends them, and refuse an SVG `upload_id` with `422`. Send
-        EPS and GPX files as multipart.
+        multipart, as the portal sends them, and they and the design replace refuse an SVG
+        `upload_id` with `422`. Send EPS and GPX files as multipart.
 
         Images larger than 128 megapixels are rejected here when `filewidth` and `fileheight`
         are given; the create endpoint checks the size again from the file itself.
