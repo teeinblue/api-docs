@@ -593,6 +593,12 @@ paths:
 
         Sending two of them at once returns `422`.
 
+        **Pixel limit.** A raster `file` or `url` may be **at most 128 megapixels** (width x
+        height), read from the file's header before anything changes. A larger image, or one
+        whose size cannot be read -- a corrupt or truncated file, or a `url` that answers an error
+        or an HTML page instead of an image -- returns `422` and the print area is not touched.
+        PDF, EPS and AI files have no pixel limit.
+
         **The replace runs in the background.** The request checks the input, marks the print
         area as processing and answers `202 Accepted` at once, with `is_processing: true` and the
         **current** (old) `url`. Converting a large print file to the print area's format can take
@@ -606,8 +612,8 @@ paths:
           describe the new file.
         - `error_message` is set: the replace failed and the old file is kept. The message is
           `The design could not be processed. Make sure the file or url is a readable image.`
-          A failed replace is not retried; fix the file and call again. A failed print area also
-          shows on the portal's Failed Designs list until a replace succeeds.
+          A failed replace is not retried; fix the file and call again. On the portal, the order
+          item's activity shows `Replacing the design via Open API failed`.
 
         Each accepted call clears the print area's previous `error_message`.
 
@@ -735,9 +741,11 @@ paths:
         '422':
           description: |
             The order item isn't in the Ready status; none or more than one of `file`, `url` and
-            `upload_id` was given; the `url` is not a public http(s) URL; or the `upload_id` is
-            unknown, expired, not uploaded yet, already used, a different size than declared, or
-            not a PNG, JPEG, GIF or WebP image.
+            `upload_id` was given; the `url` is not a public http(s) URL; a raster `file` or `url`
+            is over 128 megapixels, or its pixel size cannot be read (a corrupt or truncated file,
+            or a `url` that answers an error or an HTML page); or the `upload_id` is unknown,
+            expired, not uploaded yet, already used, a different size than declared, or not a PNG,
+            JPEG, GIF or WebP image.
           content:
             application/json:
               schema:
@@ -750,6 +758,16 @@ paths:
                     message: "The upload was not found or has expired. Create a new one with POST /uploads."
                     errors:
                       upload_id: ["The upload was not found or has expired. Create a new one with POST /uploads."]
+                overPixelLimit:
+                  value:
+                    message: "The image is 12000x12000 px (144 MP), over the 128 MP limit. Resize it to at most 128 megapixels and upload again."
+                    errors:
+                      file: ["The image is 12000x12000 px (144 MP), over the 128 MP limit. Resize it to at most 128 megapixels and upload again."]
+                sizeUnreadable:
+                  value:
+                    message: "The image's pixel size could not be read from its header; the file may be corrupt or truncated. Re-export it as PNG, JPEG, GIF or WebP and upload again."
+                    errors:
+                      url: ["The image's pixel size could not be read from its header; the file may be corrupt or truncated. Re-export it as PNG, JPEG, GIF or WebP and upload again."]
 
   /stores/{platformDomain}/orders:
     get:
